@@ -1,13 +1,16 @@
 <script setup>
+import VisitorOdometerBadge from './VisitorOdometerBadge.vue';
+
 defineProps({
   t: { type: Object, required: true },
   githubUrl: { type: String, required: true },
   currentPage: { type: String, default: 'home' },
-  activeSection: { type: String, default: '' },
-  sticky: { type: Boolean, default: false }
+  sticky: { type: Boolean, default: false },
+  visitorCount: { type: Number, default: 1 },
+  quickNoteOpen: { type: Boolean, default: false }
 });
 
-defineEmits(['toggle-lang', 'navigate']);
+defineEmits(['toggle-lang', 'navigate', 'toggle-quick-note']);
 </script>
 
 <template>
@@ -28,7 +31,7 @@ defineEmits(['toggle-lang', 'navigate']);
       </button>
 
       <button
-        v-if="currentPage === 'portfolio'"
+        v-if="currentPage !== 'home'"
         type="button"
         class="back-home-btn"
         @click="$emit('navigate', 'home')"
@@ -49,42 +52,34 @@ defineEmits(['toggle-lang', 'navigate']);
       <button
         type="button"
         class="nav-item"
-        :class="{ 'is-current': currentPage === 'portfolio' && (!activeSection || activeSection === 'about') }"
-        @click="$emit('navigate', 'portfolio', 'about')"
+        :class="{ 'is-current': currentPage === 'about' }"
+        @click="$emit('navigate', 'about')"
       >
         {{ t.navAbout }}
       </button>
       <button
         type="button"
         class="nav-item"
-        :class="{ 'is-current': currentPage === 'portfolio' && activeSection === 'journey' }"
-        @click="$emit('navigate', 'portfolio', 'journey')"
-      >
-        {{ t.navJourney }}
-      </button>
-      <button
-        type="button"
-        class="nav-item"
-        :class="{ 'is-current': currentPage === 'portfolio' && activeSection === 'projects' }"
-        @click="$emit('navigate', 'portfolio', 'projects')"
+        :class="{ 'is-current': currentPage === 'projects' }"
+        @click="$emit('navigate', 'projects')"
       >
         {{ t.navProj }}
       </button>
       <button
         type="button"
         class="nav-item"
-        :class="{ 'is-current': currentPage === 'portfolio' && activeSection === 'honors' }"
-        @click="$emit('navigate', 'portfolio', 'honors')"
+        :class="{ 'is-current': currentPage === 'honors' }"
+        @click="$emit('navigate', 'honors')"
       >
         {{ t.navHonors }}
       </button>
       <button
         type="button"
         class="nav-item"
-        :class="{ 'is-current': currentPage === 'portfolio' && activeSection === 'notes' }"
-        @click="$emit('navigate', 'portfolio', 'notes')"
+        :class="{ 'is-current': currentPage === 'playground' }"
+        @click="$emit('navigate', 'playground')"
       >
-        {{ t.navNotes }}
+        {{ t.navPlayground }}
       </button>
       <button type="button" class="nav-item lang-btn" @click="$emit('toggle-lang')">
         {{ t.langSwitchLabel }}
@@ -92,6 +87,12 @@ defineEmits(['toggle-lang', 'navigate']);
       <a :href="githubUrl" target="_blank" rel="noopener noreferrer" class="nav-item">
         GitHub
       </a>
+      <VisitorOdometerBadge
+        :visits="visitorCount"
+        :t="t"
+        :active="quickNoteOpen"
+        @toggle-popover="$emit('toggle-quick-note')"
+      />
     </nav>
   </header>
 </template>
@@ -186,9 +187,9 @@ defineEmits(['toggle-lang', 'navigate']);
   }
 }
 
-@media (max-width: 420px) {
+@media (max-width: 460px) {
   .nav-links {
-    gap: 9px;
+    gap: 10px;
     font-size: 10.5px;
   }
   .back-home-btn {

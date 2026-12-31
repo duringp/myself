@@ -1,12 +1,26 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import HeroStage from './components/HeroStage.vue';
-import PortfolioPage from './components/PortfolioPage.vue';
+import AboutPage from './pages/AboutPage.vue';
+import ProjectsPage from './pages/ProjectsPage.vue';
+import HonorsPage from './pages/HonorsPage.vue';
+import PlaygroundPage from './pages/PlaygroundPage.vue';
 import ProjectDrawer from './components/ProjectDrawer.vue';
 import CertificateLightbox from './components/CertificateLightbox.vue';
 import NoteReaderDrawer from './components/NoteReaderDrawer.vue';
+import QuickNotePopover from './components/QuickNotePopover.vue';
 import { PROFILE, I18N, JOURNEY_ITEMS, PROJECTS, HONORS } from './data/siteData.js';
 import { parseRouteHash, formatRouteHash } from './utils/router.js';
+import {
+  createInitialVisitorState,
+  loadAndRecordVisit,
+  subscribeVisitorStore
+} from './utils/visitorStore.js';
+import {
+  isSoundEnabled,
+  setSoundEnabled,
+  playStampSound
+} from './utils/stampAudio.js';
 
 const initialRoute =
   typeof window !== 'undefined'
@@ -14,7 +28,6 @@ const initialRoute =
     : { page: 'home', section: null };
 
 const currentPage = ref(initialRoute.page);
-const activeSection = ref(initialRoute.section || 'about');
 const pendingEnterSection = ref(null);
 
 const lang = ref('zh');
@@ -22,6 +35,10 @@ const activeProjectCategory = ref('all');
 const selectedProject = ref(null);
 const selectedHonor = ref(null);
 const selectedNote = ref(null);
+const quickNoteOpen = ref(false);
+
+const visitorState = ref(createInitialVisitorState());
+const soundEnabled = ref(isSoundEnabled());
 
 const prefersReducedMotion =
   typeof window !== 'undefined' &&
@@ -39,6 +56,7 @@ const toastVisible = ref(false);
 let bubbleInterval = null;
 let copyTimer = null;
 let toastTimer = null;
+let unsubVisitor = null;
 
 const t = computed(() => I18N[lang.value]);
 
@@ -55,7 +73,23 @@ function showToast(msg) {
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     toastVisible.value = false;
-  }, 2200);
+  }, 2600);
+}
+
+function toggleQuickNote() {
+  quickNoteOpen.value = !quickNoteOpen.value;
+  if (quickNoteOpen.value) {
+    playStampSound('switch');
+  }
+}
+
+function toggleGlobalSound() {
+  soundEnabled.value = !soundEnabled.value;
+  setSoundEnabled(soundEnabled.value);
+  if (soundEnabled.value) {
+    playStampSound('switch');
+  }
+  showToast(soundEnabled.value ? t.value.dockTipSoundOn : t.value.dockTipSoundOff);
 }
 
 async function applyRoute(page, section = null, { updateHash = true, smooth = true } = {}) {
@@ -63,9 +97,9 @@ async function applyRoute(page, section = null, { updateHash = true, smooth = tr
   selectedProject.value = null;
   selectedHonor.value = null;
   selectedNote.value = null;
+  quickNoteOpen.value = false;
 
   currentPage.value = page;
-  activeSection.value = section || 'about';
 
   if (updateHash && typeof window !== 'undefined') {
     const nextHash = formatRouteHash(page, section);
@@ -75,8 +109,7 @@ async function applyRoute(page, section = null, { updateHash = true, smooth = tr
   }
 
   if (prevPage !== page) {
-    // Defer scroll until the incoming page mounts in <Transition mode="out-in">
-    pendingEnterSection.value = page === 'portfolio' ? section : null;
+    pendingEnterSection.value = page !== 'home' ? section : null;
     return;
   }
 
@@ -97,14 +130,14 @@ async function applyRoute(page, section = null, { updateHash = true, smooth = tr
       return;
     }
   }
-  window.scrollTo({ top: 0, behavior: 'instant' });
+  window.scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'instant' });
 }
 
 function onPageEnter() {
   if (typeof window === 'undefined') return;
   const sec = pendingEnterSection.value;
   pendingEnterSection.value = null;
-  if (currentPage.value === 'portfolio' && sec) {
+  if (currentPage.value !== 'home' && sec) {
     const target = document.getElementById(sec);
     if (target) {
       target.scrollIntoView({ behavior: 'instant' });
@@ -149,6 +182,7 @@ async function copyEmail() {
   } catch {
     // Silent fallback when clipboard API is restricted
   }
+  playStampSound('switch');
   emailCopied.value = true;
   if (copyTimer) clearTimeout(copyTimer);
   copyTimer = setTimeout(() => {
@@ -192,14 +226,21 @@ function openNoteReader(note) {
 
 function pingProjectFromDrawer(project) {
   broadcastProjectToBubble(project);
+  playStampSound('peep');
   showToast(t.value.drawerPingedToast);
 }
 
-onMounted(() => {
+onMounted(async () => {
   window.addEventListener('hashchange', onHashOrPopState);
   window.addEventListener('popstate', onHashOrPopState);
 
-  if (initialRoute.page === 'portfolio' && initialRoute.section) {
+  unsubVisitor = subscribeVisitorStore(({ state }) => {
+    visitorState.value = state;
+  });
+  const loaded = await loadAndRecordVisit();
+  visitorState.value = loaded.state;
+
+  if (initialRoute.page !== 'home' && initialRoute.section) {
     nextTick(() => {
       const target = document.getElementById(initialRoute.section);
       if (target) target.scrollIntoView({ behavior: 'instant' });
@@ -211,12 +252,13 @@ onMounted(() => {
       customBubbleText.value = '';
       bubbleIdx.value = (bubbleIdx.value + 1) % t.value.bubbles.length;
     }
-  }, 4200);
+  }, 4800);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('hashchange', onHashOrPopState);
   window.removeEventListener('popstate', onHashOrPopState);
+  if (unsubVisitor) unsubVisitor();
   if (bubbleInterval) clearInterval(bubbleInterval);
   if (copyTimer) clearTimeout(copyTimer);
   if (toastTimer) clearTimeout(toastTimer);
@@ -233,6 +275,10 @@ onBeforeUnmount(() => {
         key="page-home"
         :t="t"
         :bubble-text="currentBubbleText"
+        :bubble-index="bubbleIdx"
+        :bubble-total="t.bubbles.length"
+        :visitor-count="visitorState.visits"
+        :quick-note-open="quickNoteOpen"
         :paused="paused"
         :email-copied="emailCopied"
         @toggle-lang="toggleLang"
@@ -240,28 +286,93 @@ onBeforeUnmount(() => {
         @cycle-bubble="cycleBubble"
         @toggle-pause="togglePause"
         @navigate="handleNavigate"
+        @toggle-quick-note="toggleQuickNote"
       />
 
-      <PortfolioPage
-        v-else
-        key="page-portfolio"
+      <AboutPage
+        v-else-if="currentPage === 'about'"
+        key="page-about"
         :lang="lang"
         :t="t"
-        :active-section="activeSection"
-        v-model:active-project-category="activeProjectCategory"
         :journey-items="JOURNEY_ITEMS"
+        :visitor-count="visitorState.visits"
+        :quick-note-open="quickNoteOpen"
+        :sound-enabled="soundEnabled"
+        @toggle-lang="toggleLang"
+        @navigate="handleNavigate"
+        @copy-email="copyEmail"
+        @open-project-id="openProjectById"
+        @open-honor-id="openHonorById"
+        @toggle-quick-note="toggleQuickNote"
+        @toggle-sound="toggleGlobalSound"
+        @notify="showToast"
+      />
+
+      <ProjectsPage
+        v-else-if="currentPage === 'projects'"
+        key="page-projects"
+        :lang="lang"
+        :t="t"
         :projects="PROJECTS"
-        :honors="HONORS"
+        v-model:active-project-category="activeProjectCategory"
+        :visitor-count="visitorState.visits"
+        :quick-note-open="quickNoteOpen"
+        :sound-enabled="soundEnabled"
         @toggle-lang="toggleLang"
         @navigate="handleNavigate"
         @copy-email="copyEmail"
         @select-project="openProjectSpec"
-        @open-project-id="openProjectById"
-        @select-honor="openHonorLightbox"
-        @open-honor-id="openHonorById"
         @select-note="openNoteReader"
+        @toggle-quick-note="toggleQuickNote"
+        @toggle-sound="toggleGlobalSound"
+        @notify="showToast"
+      />
+
+      <HonorsPage
+        v-else-if="currentPage === 'honors'"
+        key="page-honors"
+        :lang="lang"
+        :t="t"
+        :honors="HONORS"
+        :visitor-count="visitorState.visits"
+        :quick-note-open="quickNoteOpen"
+        :sound-enabled="soundEnabled"
+        @toggle-lang="toggleLang"
+        @navigate="handleNavigate"
+        @copy-email="copyEmail"
+        @select-honor="openHonorLightbox"
+        @open-project-id="openProjectById"
+        @toggle-quick-note="toggleQuickNote"
+        @toggle-sound="toggleGlobalSound"
+        @notify="showToast"
+      />
+
+      <PlaygroundPage
+        v-else
+        key="page-playground"
+        :lang="lang"
+        :t="t"
+        :visitor-count="visitorState.visits"
+        :quick-note-open="quickNoteOpen"
+        :sound-enabled="soundEnabled"
+        @toggle-lang="toggleLang"
+        @navigate="handleNavigate"
+        @copy-email="copyEmail"
+        @toggle-quick-note="toggleQuickNote"
+        @toggle-sound="toggleGlobalSound"
+        @notify="showToast"
       />
     </Transition>
+
+    <QuickNotePopover
+      :open="quickNoteOpen"
+      :lang="lang"
+      :t="t"
+      :visitor-state="visitorState"
+      @close="quickNoteOpen = false"
+      @notify="showToast"
+      @open-guestbook="handleNavigate('playground', 'guestbook')"
+    />
 
     <ProjectDrawer
       :project="selectedProject"
@@ -313,7 +424,7 @@ onBeforeUnmount(() => {
 .toast-bar {
   position: fixed;
   left: 32px;
-  bottom: 24px;
+  bottom: 70px;
   z-index: 150;
   background: var(--ink);
   color: var(--paper);
@@ -337,7 +448,7 @@ onBeforeUnmount(() => {
 @media (max-width: 900px) {
   .toast-bar {
     left: 20px;
-    bottom: 20px;
+    bottom: 66px;
   }
 }
 </style>

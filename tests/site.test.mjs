@@ -21,7 +21,17 @@ import {
 } from '../src/data/siteData.js';
 
 import { resolveMediaSlot } from '../src/utils/mediaRegistry.js';
-import { parseRouteHash, formatRouteHash } from '../src/utils/router.js';
+import { parseRouteHash, formatRouteHash, getAdjacentPages } from '../src/utils/router.js';
+import { extractScanlineGridFromRGBA } from '../src/engine/imageToScanline.js';
+import {
+  PIXEL_STAMPS,
+  createInitialVisitorState,
+  applyStampToState,
+  sanitizeAvatarDataUrl,
+  sanitizeDoodleDataUrl,
+  sanitizeGuestbookInput,
+  MAX_STAMPS_PER_BADGE
+} from '../src/utils/visitorStore.js';
 import { decodeBootstrapFrame0 } from '../src/engine/tukiBootstrapFrame.js';
 import {
   TUKI_META,
@@ -115,15 +125,35 @@ test('About, Journey, Projects, Honors, and Field Notes datasets are complete an
   // Media slot registry returns null cleanly outside Vite when empty
   assert.equal(resolveMediaSlot('avatar/portrait'), null);
 
-  // Two-page hash router checks
+  // 5-page modular hash router & legacy alias checks
   assert.deepEqual(parseRouteHash(''), { page: 'home', section: null });
   assert.deepEqual(parseRouteHash('#/'), { page: 'home', section: null });
-  assert.deepEqual(parseRouteHash('#/portfolio'), { page: 'portfolio', section: null });
-  assert.deepEqual(parseRouteHash('#/portfolio/honors'), { page: 'portfolio', section: 'honors' });
-  assert.deepEqual(parseRouteHash('#/projects'), { page: 'portfolio', section: 'projects' });
+  assert.deepEqual(parseRouteHash('#/about'), { page: 'about', section: null });
+  assert.deepEqual(parseRouteHash('#/about/journey'), { page: 'about', section: 'journey' });
+  assert.deepEqual(parseRouteHash('#/projects'), { page: 'projects', section: null });
+  assert.deepEqual(parseRouteHash('#/projects/notes'), { page: 'projects', section: 'notes' });
+  assert.deepEqual(parseRouteHash('#/honors'), { page: 'honors', section: null });
+  assert.deepEqual(parseRouteHash('#/playground'), { page: 'playground', section: null });
+  assert.deepEqual(parseRouteHash('#/playground/bench'), { page: 'playground', section: 'bench' });
+  assert.deepEqual(parseRouteHash('#/playground/lab'), { page: 'playground', section: 'lab' });
+  assert.deepEqual(parseRouteHash('#/playground/guestbook'), { page: 'playground', section: 'guestbook' });
+  // Legacy aliases stay working
+  assert.deepEqual(parseRouteHash('#/portfolio'), { page: 'about', section: null });
+  assert.deepEqual(parseRouteHash('#/portfolio/honors'), { page: 'honors', section: null });
+  assert.deepEqual(parseRouteHash('#/portfolio/lab'), { page: 'playground', section: 'lab' });
+  assert.deepEqual(parseRouteHash('#/portfolio/guestbook'), { page: 'playground', section: 'guestbook' });
+
   assert.equal(formatRouteHash('home'), '#/');
-  assert.equal(formatRouteHash('portfolio'), '#/portfolio');
-  assert.equal(formatRouteHash('portfolio', 'journey'), '#/portfolio/journey');
+  assert.equal(formatRouteHash('about'), '#/about');
+  assert.equal(formatRouteHash('about', 'journey'), '#/about/journey');
+  assert.equal(formatRouteHash('projects', 'notes'), '#/projects/notes');
+  assert.equal(formatRouteHash('honors'), '#/honors');
+  assert.equal(formatRouteHash('playground', 'guestbook'), '#/playground/guestbook');
+
+  assert.deepEqual(getAdjacentPages('about'), { prev: 'home', next: 'projects' });
+  assert.deepEqual(getAdjacentPages('projects'), { prev: 'about', next: 'honors' });
+  assert.deepEqual(getAdjacentPages('honors'), { prev: 'projects', next: 'playground' });
+  assert.deepEqual(getAdjacentPages('playground'), { prev: 'honors', next: 'home' });
 });
 
 test('8-bit pixel headline builder produces deterministic SVG rects', () => {
@@ -212,4 +242,77 @@ test('1:1 Rookery Tuki 200-frame vector archive, bootstrap frame, and stage geom
   assert.ok(Math.abs(box.drawW - 696) < 2);
   assert.ok(Math.abs(box.drawH - 536) < 2);
   assert.ok(Math.abs(box.bubbleLeftPx - 1087) < 3);
+});
+
+test('Rookery Scanline Image Converter math produces crisp ink on dark and 0 on white', () => {
+  const W = 40;
+  const H = 40;
+  const rgba = new Uint8ClampedArray(W * H * 4);
+  // Top half pure white paper, bottom half pure dark ink
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const idx = (y * W + x) * 4;
+      const val = y < H / 2 ? 255 : 15;
+      rgba[idx] = val;
+      rgba[idx + 1] = val;
+      rgba[idx + 2] = val;
+      rgba[idx + 3] = 255;
+    }
+  }
+  const grid = extractScanlineGridFromRGBA(rgba, W, H, {
+    lineCount: 24,
+    sampleCols: 64,
+    curtain: false
+  });
+  assert.equal(grid.rows, 24);
+  assert.equal(grid.cols, 64);
+  // Top row (white) -> 0 ink
+  assert.equal(grid.data[10], 0);
+  // Bottom row (dark) -> heavy ink > 0.7
+  assert.ok(grid.data[(grid.rows - 2) * grid.cols + 10] > 0.7);
+});
+
+test('Visitor pixel stamps and guestbook validation enforce bounds cleanly', () => {
+  assert.equal(PIXEL_STAMPS.length, 6);
+  let st = createInitialVisitorState();
+  for (let i = 0; i < MAX_STAMPS_PER_BADGE; i++) {
+    const r = applyStampToState(st, 'peep');
+    assert.equal(r.ok, true);
+    st = r.state;
+  }
+  assert.equal(st.stamps.peep, MAX_STAMPS_PER_BADGE);
+  // 6th stamp on same badge blocked cleanly
+  const over = applyStampToState(st, 'peep');
+  assert.equal(over.ok, false);
+  assert.equal(over.reason, 'LIMIT_REACHED');
+
+  // Guestbook input & scanline avatar sanitization
+  assert.equal(sanitizeGuestbookInput({ author: 'Du', message: 'a', stampId: 'peep' }).ok, false);
+  const validPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  assert.equal(sanitizeAvatarDataUrl(validPng), validPng);
+  assert.equal(sanitizeAvatarDataUrl('javascript:alert(1)'), '');
+  assert.equal(sanitizeAvatarDataUrl('https://evil.example/a.png'), '');
+
+  const okNote = sanitizeGuestbookInput({
+    author: '  Alice\n',
+    message: '  Cool penguin! ',
+    stampId: 'scanline',
+    avatar: validPng
+  });
+  assert.equal(okNote.ok, true);
+  assert.equal(okNote.entry.author, 'Alice');
+  assert.equal(okNote.entry.message, 'Cool penguin!');
+  assert.equal(okNote.entry.stampId, 'scanline');
+  assert.equal(okNote.entry.avatar, validPng);
+
+  // Pure doodle without text caption is allowed and validated
+  assert.equal(sanitizeDoodleDataUrl(validPng), validPng);
+  const doodleOnly = sanitizeGuestbookInput({
+    author: 'Sketcher',
+    message: '',
+    stampId: 'peep',
+    doodle: validPng
+  });
+  assert.equal(doodleOnly.ok, true);
+  assert.equal(doodleOnly.entry.doodle, validPng);
 });
